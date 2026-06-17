@@ -1,0 +1,163 @@
+version: '3.8'
+
+services:
+  # MySQL Database
+  mysql:
+    image: mysql:8.0
+    container_name: universite-mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: root123
+      MYSQL_DATABASE: universite_ckane
+      MYSQL_USER: app_user
+      MYSQL_PASSWORD: app_pass123
+    ports:
+      - "3307:3306"
+    volumes:
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql
+      - mysql-data:/var/lib/mysql
+    networks:
+      - universite-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      timeout: 20s
+      retries: 10
+
+  # Auth Service
+  auth:
+    build: ./backend-springboot/auth
+    container_name: auth
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3307/universite_ckane
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root123
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - universite-network
+
+  # Etudiant Service
+  etudiant-service:
+    build: ./backend-springboot/etudiant-service
+    container_name: etudiant-service
+    ports:
+      - "8082:8082"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3307/universite_ckane
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root123
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - universite-network
+
+  # Formation Service
+  formation-service:
+    build: ./backend-springboot/formation-service
+    container_name: formation-service
+    ports:
+      - "8083:8083"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3307/universite_ckane
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root123
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - universite-network
+
+  # Admin Service
+  admin-service:
+    build: ./backend-springboot/admin-service
+    container_name: admin-service
+    ports:
+      - "8084:8084"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3307/universite_ckane
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root123
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - universite-network
+
+  # Insertion Service
+  insertion-service:
+    build: ./backend-springboot/insertion-service
+    container_name: insertion-service
+    ports:
+      - "8085:8085"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3307/universite_ckane
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root123
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - universite-network
+
+  # Communication Service
+  communication-service:
+    build: ./backend-springboot/communication-service
+    container_name: communication-service
+    ports:
+      - "8086:8086"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3307/universite_ckane
+      SPRING_DATASOURCE_USERNAME: root
+      SPRING_DATASOURCE_PASSWORD: root123
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - universite-network
+
+  # Middleware Express
+  middleware:
+    build: ./middleware-express
+    container_name: universite-middleware
+    ports:
+      - "3000:3000"
+    environment:
+      JWT_SECRET: secret_key_123
+      AUTH_SERVICE_URL: http://auth:8081
+      ETUDIANT_SERVICE_URL: http://etudiant-service:8082
+      FORMATION_SERVICE_URL: http://formation-service:8083
+      ADMIN_SERVICE_URL: http://admin-service:8084
+      INSERTION_SERVICE_URL: http://insertion-service:8085
+      COMMUNICATION_SERVICE_URL: http://communication-service:8086
+    volumes:
+      - ./uploads:/app/uploads
+    depends_on:
+      - auth
+      - etudiant-service
+      - formation-service
+      - admin-service
+      - insertion-service
+      - communication-service
+    networks:
+      - universite-network
+
+  # Angular Frontend
+  frontend:
+    build: ./frontend-angular
+    container_name: universite-frontend
+    ports:
+      - "4200:80"
+    depends_on:
+      - middleware
+    networks:
+      - universite-network
+
+networks:
+  universite-network:
+    driver: bridge
+
+volumes:
+  mysql-data:

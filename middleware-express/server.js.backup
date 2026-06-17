@@ -1,0 +1,241 @@
+const express = require('express');
+const cors = require('cors');
+const multer = require('multer');
+const axios = require('axios');
+const helmet = require('helmet');
+const rateLimit = require('express-rate-limit');
+const jwt = require('jsonwebtoken');
+const morgan = require('morgan');
+const path = require('path');
+const fs = require('fs');
+require('dotenv').config();
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+// Configuration
+app.use(helmet({
+    crossOriginResourcePolicy: { policy: "cross-origin" }
+}));
+app.use(cors());
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(morgan('dev'));
+app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+
+// Rate limiting
+const limiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 100,
+    message: { error: 'Trop de requêtes, veuillez réessayer plus tard.' }
+});
+app.use('/api/', limiter);
+
+// Créer le dossier uploads
+const uploadDir = path.join(__dirname, 'uploads');
+if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+    console.log(`📁 Dossier uploads créé: ${uploadDir}`);
+}
+
+// Configuration Multer
+const storage = multer.diskStorage({
+    destination: (req, file, cb) => {
+        cb(null, uploadDir);
+    },
+    filename: (req, file, cb) => {
+        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+        cb(null, uniqueSuffix + path.extname(file.originalname));
+    }
+});
+
+const fileFilter = (req, file, cb) => {
+    const allowedTypes = /jpeg|jpg|png|gif|pdf|doc|docx|xls|xlsx|txt|mp4|mp3/;
+    const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
+    const mimetype = allowedTypes.test(file.mimetype);
+    
+    if (mimetype && extname) {
+        cb(null, true);
+    } else {
+        cb(new Error('Type de fichier non supporté'), false);
+    }
+};
+
+const upload = multer({
+    storage: storage,
+    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB max
+    fileFilter: fileFilter
+});
+
+// Middleware de vérification JWT
+const verifyToken = (req, res, next) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader) {
+        return res.status(401).json({ error: 'Token manquant. Veuillez vous connecter.' });
+    }
+    
+    const token = authHeader.split(' ')[1];
+    if (!token) {
+        return res.status(401).json({ error: 'Format de token invalide.' });
+    }
+    
+    try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret_key_123');
+        req.user = decoded;
+        next();
+    } catch (error) {
+        if (error.name === 'TokenExpiredError') {
+            return res.status(401).json({ error: 'Token expiré. Veuillez vous reconnecter.' });
+        }
+        return res.status(401).json({ error: 'Token invalide.' });
+    }
+};
+
+// URLs des microservices
+const SERVICES = {
+    auth: process.env.AUTH_SERVICE_URL || 'http://localhost:8081',
+    etudiant: process.env.ETUDIANT_SERVICE_URL || 'http://localhost:8082',
+    formation: process.env.FORMATION_SERVICE_URL || 'http://localhost:8083',
+    admin: process.env.ADMIN_SERVICE_URL || 'http://localhost:8084',
+    insertion: process.env.INSERTION_SERVICE_URL || 'http://localhost:8085',
+    communication: process.env.COMMUNICATION_SERVICE_URL || 'http://localhost:8086'
+};
+
+console.log('🔗 Services URLs:', SERVICES);
+
+// Health check
+app.get('/health', (req, res) => {
+    res.json({ 
+        status: 'OK', 
+        timestamp: new Date(),
+        uptime: process.uptime(),
+        services: SERVICES
+    });
+});
+
+// Route d'accueil
+app.get('/', (req, res) => {
+    res.json({
+        name: 'Université Cheikh Hamidou KANE - API Gateway',
+        version: '1.0.0',
+        endpoints: {
+            health: 'GET /health',
+            upload: 'POST /api/upload',
+            auth: 'POST /api/auth/login',
+            etudiants: 'GET /api/etudiants',
+            formations: 'GET /api/formations',
+            admin: 'GET /api/admin/documents'
+        }
+    });
+});
+
+// Upload endpoint
+app.post('/api/upload', verifyToken, upload.single('file'), (req, res) => {
+    if (!req.file) {
+        return res.status(400).json({ error: 'Aucun fichier uploadé' });
+    }
+    
+    res.json({
+        success: true,
+        message: 'Fichier uploadé avec succès',
+        fileUrl: `http://localhost:${PORT}/uploads/${req.file.filename}`,
+        originalName: req.file.originalname,
+        size: req.file.size,
+        mimetype: req.file.mimetype
+    });
+});
+
+// Gestion d'erreur pour multer
+app.use((error, req, res, next) => {
+    if (error instanceof multer.MulterError) {
+        if (error.code === 'FILE_TOO_LARGE') {
+            return res.status(413).json({ error: 'Fichier trop volumineux. Maximum 50MB.' });
+        }
+        return res.status(400).json({ error: error.message });
+    }
+    next(error);
+});
+
+// Fonction proxy générique
+const proxyRequest = async (req, res, serviceUrl, serviceName) => {
+    try {
+        let url = `${serviceUrl}${req.originalUrl}`;
+        
+        // Configuration de la requête
+        const config = {
+            method: req.method,
+            url: url,
+            headers: {
+                'Content-Type': 'application/json',
+                'Accept': 'application/json'
+            },
+            timeout: 30000 // 30 secondes
+        };
+        
+        // Ajouter le token si présent
+        if (req.headers.authorization) {
+            config.headers.Authorization = req.headers.authorization;
+        }
+        
+        // Ajouter le body pour POST/PUT
+        if (req.method === 'POST' || req.method === 'PUT') {
+            config.data = req.body;
+        }
+        
+        console.log(`🔄 Proxy ${req.method} ${req.originalUrl} -> ${serviceName}`);
+        
+        const response = await axios(config);
+        res.status(response.status).json(response.data);
+        
+    } catch (error) {
+        console.error(`❌ Proxy error to ${serviceName}:`, error.message);
+        
+        if (error.response) {
+            res.status(error.response.status).json(error.response.data);
+        } else if (error.request) {
+            res.status(503).json({ 
+                error: `Service ${serviceName} indisponible`,
+                service: serviceName
+            });
+        } else {
+            res.status(500).json({ error: 'Erreur interne du proxy' });
+        }
+    }
+};
+
+// Routes publiques (sans token)
+app.post('/api/auth/login', (req, res) => proxyRequest(req, res, SERVICES.auth, 'auth'));
+app.post('/api/auth/register', (req, res) => proxyRequest(req, res, SERVICES.auth, 'auth'));
+app.post('/api/auth/validate', (req, res) => proxyRequest(req, res, SERVICES.auth, 'auth'));
+
+// Routes protégées
+app.use('/api/etudiants', verifyToken, (req, res) => proxyRequest(req, res, SERVICES.etudiant, 'etudiant'));
+app.use('/api/formations', verifyToken, (req, res) => proxyRequest(req, res, SERVICES.formation, 'formation'));
+app.use('/api/admin', verifyToken, (req, res) => proxyRequest(req, res, SERVICES.admin, 'admin'));
+app.use('/api/insertion', verifyToken, (req, res) => proxyRequest(req, res, SERVICES.insertion, 'insertion'));
+app.use('/api/communication', verifyToken, (req, res) => proxyRequest(req, res, SERVICES.communication, 'communication'));
+
+// 404 handler
+app.use((req, res) => {
+    res.status(404).json({ error: `Route ${req.originalUrl} non trouvée` });
+});
+
+// Error handler global
+app.use((err, req, res, next) => {
+    console.error('❌ Erreur serveur:', err);
+    res.status(500).json({ error: 'Erreur interne du serveur' });
+});
+
+// Démarrage du serveur
+app.listen(PORT, () => {
+    console.log(`\n🚀 ========================================`);
+    console.log(`📡 Middleware Express démarré avec succès!`);
+    console.log(`========================================`);
+    console.log(`🌐 Port: ${PORT}`);
+    console.log(`📁 Uploads: ${uploadDir}`);
+    console.log(`🔗 Services configurés:`);
+    Object.entries(SERVICES).forEach(([name, url]) => {
+        console.log(`   - ${name}: ${url}`);
+    });
+    console.log(`========================================\n`);
+});
